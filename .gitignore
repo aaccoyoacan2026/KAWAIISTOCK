@@ -1,0 +1,8 @@
+# Caché local de Firebase
+.firebase/
+# Lo que generan las pruebas
+kawaii-pruebas/salida/*
+!kawaii-pruebas/salida/.keep
+__pycache__/
+# Trae correos de acceso: no subir a un repositorio público
+PROMPT_CLAUDE_CODE.md

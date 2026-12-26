@@ -860,10 +860,11 @@ function setTienda(t) {
 let avisado = false;
 const avisoReglas = () => { if (!avisado) { avisado = true; toast('Actualiza las reglas de Firestore (ver README)', 'warn'); } };
 const errMsg = e => e.code === 'permission-denied' ? 'Sin permiso: actualiza las reglas de Firestore' : e.message;
-async function atomicMem(pids, fn, commit) {
+/* ref = ['ventas' | 'apartados', id]: fn recibe también ese documento recién leído, por si otro dispositivo ya lo cambió. */
+async function atomicMem(pids, fn, commit, ref) {
   const prods = {};
   pids.forEach(id => { const p = S.productos.get(id); if (p) prods[id] = structuredClone(p); });
-  return commit(fn(prods));
+  return commit(fn(prods, ref && (ref[0] === 'ventas' ? ventasTodas() : S[ref[0]]).find(x => x.id === ref[1])));
 }
 
 const STORES = ['productos', 'ventas', 'fotos', 'config', 'compras', 'proveedores', 'movimientos', 'apartados', 'clientes', 'cortes', 'deshacer'];
@@ -907,7 +908,7 @@ const Local = {
     for (const c of LISTAS) S[c] = ordenar(c, [...m[c].values()]);
     onData([...m.productos.values()], [...m.ventas.values()]);
   },
-  atomic(pids, fn) { return atomicMem(pids, fn, puts => this.commit(puts)); },
+  atomic(pids, fn, ref) { return atomicMem(pids, fn, puts => this.commit(puts), ref); },
   async dePid(col, pid) { return (await idb.all(col)).filter(f => f.pid === pid); },
   todos(col) { return idb.all(col); },
   async recientes(col, n) { return (await idb.all(col)).sort((a, b) => b.fecha - a.fecha).slice(0, n); },
@@ -971,13 +972,14 @@ const FB = {
     if (!navigator.onLine) { Promise.all(pend).catch(e => toast('Error al sincronizar: ' + e.message, 'err')); toast('Guardado sin conexión · se sincronizará ☁️', 'warn'); return; }
     await Promise.all(pend);
   },
-  atomic(pids, fn) {
-    if (!navigator.onLine) return atomicMem(pids, fn, puts => this.commit(puts));
+  atomic(pids, fn, ref) {
+    if (!navigator.onLine) return atomicMem(pids, fn, puts => this.commit(puts), ref);
     const { F, db } = this;
     return F.runTransaction(db, async tx => {
       const prods = {};
       for (const id of pids) { const s = await tx.get(F.doc(db, 'productos', id)); if (s.exists()) prods[id] = s.data(); }
-      const [puts, dels] = espejo(fn(prods), []);
+      const act = ref && (await tx.get(F.doc(db, ...ref))).data();
+      const [puts, dels] = espejo(fn(prods, act), []);
       puts.forEach(([s, o]) => tx.set(F.doc(db, s, o.id), clean(o)));
       dels.forEach(([s, id]) => tx.delete(F.doc(db, s, id)));
     });
@@ -1109,6 +1111,13 @@ const pidsDe = v => [...new Set(v.items.filter(i => !i.libre).map(i => i.pid))];
 const HIST_DIAS = 7, HIST_MAX = 30;
 const hist = (tipo, desc, extra) => ['deshacer', { id: uid(), fecha: Date.now(), tipo, desc, usuario: S.user?.email || null, ...extra }];
 const pubDe = p => { if (DB === FB && S.tienda[deCol(p)] && !p.oculto) publicarMedia([p]).catch(console.error); };
+/* Revisan el documento recién leído antes de escribir; "visto" es la copia que tenía la pantalla. */
+const ventaViva = v => { if (!v || v.estado === 'cancelada') throw new Error('Esta venta ya estaba cancelada'); return v; };
+const apartadoVivo = (ap, visto) => {
+  if (ap?.estado !== 'activo') throw new Error('Este apartado ya se entregó o se canceló');
+  if (visto && visto.pagos.length !== ap.pagos.length) throw new Error('Entró otro abono a este apartado. Revísalo y vuelve a intentar');
+  return ap;
+};
 const Ops = {
   guardar: async (p, put = [], del = [], movs = []) => {
     const ant = S.productos.get(p.id); S.galCache.delete(p.id);
@@ -1156,8 +1165,8 @@ const Ops = {
   guardarTienda: t => DB.commit([['config', { ...S.tienda, ...t, id: 'tienda' }]]),
   vender: (v, extra = []) => DB.atomic(pidsDe(v), prods => [...aplicarVenta(prods, v, -1), ['ventas', v], ...extra,
     ...v.items.filter(it => prods[it.pid]).map(it => mov(prods[it.pid], 'venta', -it.cant, { ref: v.id, piezas: it.piezasNum || undefined, precio: it.precio }))]),
-  cancelar: v => DB.atomic(pidsDe(v), prods => [...aplicarVenta(prods, v, 1), ['ventas', { ...v, estado: 'cancelada', canceladaEn: Date.now() }],
-    ...v.items.filter(it => prods[it.pid]).map(it => mov(prods[it.pid], 'cancelacion', it.cant, { ref: v.id, piezas: it.piezasNum || undefined, motivo: 'Venta cancelada' }))]),
+  cancelar: v => DB.atomic(pidsDe(v), (prods, act) => [['ventas', { ...ventaViva(act), estado: 'cancelada', canceladaEn: Date.now() }], ...aplicarVenta(prods, v, 1),
+    ...v.items.filter(it => prods[it.pid]).map(it => mov(prods[it.pid], 'cancelacion', it.cant, { ref: v.id, piezas: it.piezasNum || undefined, motivo: 'Venta cancelada' }))], ['ventas', v.id]),
   ajustar: (id, delta, motivo, nota) => DB.atomic([id], prods => {
     const p = prods[id]; if (!p) throw new Error('Producto no encontrado');
     const ant = structuredClone(p), s = num(p.stock) + delta; if (s < 0) throw new Error(`No puedes dejar el stock en negativo (hay ${num(p.stock)})`);
@@ -1181,15 +1190,20 @@ const Ops = {
     const puts = aplicarVenta(prods, ap, -1); marcarAp(prods, ap.items, ap.id);
     return [...puts, ['apartados', ap], ...extra, ...ap.items.filter(it => !it.libre && prods[it.pid]).map(it => mov(prods[it.pid], 'apartado', -it.cant, { ref: ap.id, piezas: it.piezasNum || undefined, motivo: 'Apartado: ' + ap.cliente }))];
   }),
-  abonar: (ap, pago) => { const pagos = [...ap.pagos, pago], pagado = r2(sumBy(pagos, x => x.monto)); return DB.commit([['apartados', { ...ap, pagos, pagado, saldo: r2(ap.total - pagado) }]]); },
-  liquidar: (ap, venta) => DB.atomic(pidsDe(ap), prods => { marcarAp(prods, ap.items, ap.id, false);
-    return [...Object.values(prods).map(x => ['productos', x]), ['ventas', venta], ['apartados', { ...ap, estado: 'liquidado', ventaId: venta.id, liquidado: Date.now() }]]; }),
-  cancelarApartado: (ap, reembolso) => DB.atomic(pidsDe(ap), prods => {
+  abonar: ({ id }, pago) => DB.atomic([], (_, act) => {
+    const ap = apartadoVivo(act), pagos = [...ap.pagos, pago], pagado = r2(sumBy(pagos, x => x.monto));
+    if (pagado > ap.total + 0.009) throw new Error(`Entró otro abono: el saldo ahora es ${money(ap.saldo)}`);
+    return [['apartados', { ...ap, pagos, pagado, saldo: r2(ap.total - pagado) }]];
+  }, ['apartados', id]),
+  liquidar: (ap, venta) => DB.atomic(pidsDe(ap), (prods, act) => { apartadoVivo(act, ap); marcarAp(prods, ap.items, ap.id, false);
+    return [...Object.values(prods).map(x => ['productos', x]), ['ventas', venta], ['apartados', { ...ap, estado: 'liquidado', ventaId: venta.id, liquidado: Date.now() }]]; }, ['apartados', ap.id]),
+  cancelarApartado: (ap, reembolso) => DB.atomic(pidsDe(ap), (prods, act) => {
+    apartadoVivo(act, ap);
     marcarAp(prods, ap.items, ap.id, false); const puts = aplicarVenta(prods, ap, 1);
     const pagos = reembolso?.monto > 0 ? [...ap.pagos, { fecha: Date.now(), metodo: reembolso.metodo, monto: -reembolso.monto }] : ap.pagos;
     return [...puts, ['apartados', { ...ap, pagos, pagado: r2(sumBy(pagos, x => x.monto)), estado: 'cancelado', canceladoEn: Date.now() }],
       ...ap.items.filter(it => !it.libre && prods[it.pid]).map(it => mov(prods[it.pid], 'cancel-apartado', it.cant, { ref: ap.id, piezas: it.piezasNum || undefined, motivo: 'Apartado cancelado' }))];
-  }),
+  }, ['apartados', ap.id]),
   guardarCliente: c => DB.commit([['clientes', c]]),
   avisado: av => DB.commit([['avisos', { ...av, estado: 'avisado', avisadoEn: Date.now() }]]),
   borrarAviso: id => DB.commit([], [['avisos', id]]),

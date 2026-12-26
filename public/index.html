@@ -9,7 +9,7 @@
 <title>Kawaii Stock · Inventario y ventas</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&family=Mochiy+Pop+One&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&family=Mochiy+Pop+One&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root{
   --pink:#ff4fa3;--pink2:#ffb3d9;--cyan:#22d3ee;--yellow:#ffd23f;--purple:#7c3aed;--green:#16c784;--red:#ff2d55;
@@ -843,6 +843,7 @@ function refrescar() {
   if (S.sheet?.live) drawSheet();
 }
 function onData(p, v) {
+  p.forEach(x => { if (esSet(x) && !Array.isArray(x.piezas)) x.piezas = []; });   // un set incompleto no debe tirar la app
   S.productos = new Map(p.map(x => [x.id, x]));
   S.ventas = v.filter(Boolean).sort((a, b) => b.fecha - a.fecha);
   S.listo = true;
@@ -928,7 +929,7 @@ const FB = {
     this.auth = U.getAuth(app);
     await new Promise(res => U.onAuthStateChanged(this.auth, user => {
       S.user = user; this.unsub.forEach(f => f()); this.unsub = [];
-      S.listo = false; S.productos = new Map(); S.ventas = []; S.ventasAnt = null; LISTAS.forEach(c => S[c] = []); S.movs = null;
+      S.listo = false; S.fatal = ''; S.productos = new Map(); S.ventas = []; S.ventasAnt = null; LISTAS.forEach(c => S[c] = []); S.movs = null;
       if (user) { S.paso = 'Recibiendo datos'; this.listen(); }
       render(); res();
     }));
@@ -936,7 +937,7 @@ const FB = {
   listen() {
     const { F, db } = this; let p = null, v = null;
     const emit = () => p && v && onData(p, v);
-    const err = e => { anotar(e, 'nube'); if (!S.listo && $('#cargaDet')) $('#cargaDet').innerHTML = cargaDet(); toast(e.code === 'permission-denied' ? 'Sin permiso: revisa las reglas de Firestore' : 'Error de nube: ' + e.message, 'err'); };
+    const err = e => { anotar(e, 'nube'); if (!S.listo) { S.fatal = `${e.code === 'resource-exhausted' ? 'Se agotó la cuota gratuita de Firebase por hoy; se renueva sola cada día' : errMsg(e)} (${e.code || 'error'})`; return render(); } toast(e.code === 'permission-denied' ? 'Sin permiso: revisa las reglas de Firestore' : 'Error de nube: ' + e.message, 'err'); };
     this.unsub.push(F.onSnapshot(F.collection(db, 'productos'), s => { p = s.docs.map(d => d.data()); emit(); }, err));
     S.ventana = inicioVentana();
     this.unsub.push(F.onSnapshot(F.query(F.collection(db, 'ventas'), F.where('fecha', '>=', S.ventana), F.orderBy('fecha', 'desc'), F.limit(2000)), s => { v = s.docs.map(d => d.data()); emit(); }, err));

@@ -19,6 +19,7 @@ python -m playwright install chromium
    python prueba_nube.py     # 28 pasos: login, productos, sets, ventas, compras, conteo, deshacer, etiquetas, catálogos, PDF, respaldo, diagnóstico
    python prueba_nube2.py    # apartados (anticipo, abono, entrega, cancelación), restaurar respaldo, pedido por WhatsApp desde el catálogo
    python prueba_local.py    # modo Local: sets con piezas repetidas, lector de códigos, conteo, compras, etiquetas y lectura del Code128
+   python prueba_carga.py    # arranque: cuota agotada, sin permiso, set sin piezas, internet o Google Fonts que no responden
    ```
 
 Cada paso imprime ✅ o ❌. Al final debe decir `RESUMEN: 28 ok / 28` y `ERRORES []` / `Errores JS ✅`. Las capturas, el Excel, el PDF y el respaldo generados quedan en `salida/`.

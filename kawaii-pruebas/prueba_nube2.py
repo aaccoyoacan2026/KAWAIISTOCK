@@ -38,6 +38,32 @@ async def main():
             st = await ev("stockDe(S.productos.get('i1'))"); ap2 = await ev("S.apartados.find(a => a.cliente === 'Mar')")
             print('  cancelado', st, ap2['estado']); assert st==2 and ap2['estado']=='cancelado'
         await T.step('Apartado: cancelar con reembolso', ap_cancel())
+        # ---------- dos dispositivos a la vez (el segundo trae una copia vieja del documento)
+        async def cancel_doble():
+            r = await ev("""async () => {
+              const v = { id:'vd', fecha:Date.now(), items:[{ pid:'i1', nombre:'Peluche', tipo:'individual', cant:1, costo:50, precio:200, importe:200 }], subtotal:200, descuento:0, total:200, pagos:[{metodo:'Efectivo',monto:200}], metodo:'Efectivo', estado:'ok' };
+              const st = () => stockDe(S.productos.get('i1')), espera = () => new Promise(r => setTimeout(r, 200)), s0 = st();
+              await Ops.vender(v); await espera(); const s1 = st(), vieja = structuredClone(S.ventas.find(x => x.id === 'vd'));
+              const dos = await Promise.allSettled([Ops.cancelar(vieja), Ops.cancelar(vieja)]);
+              const tarde = await Promise.allSettled([Ops.cancelar(vieja)]); await espera();
+              return { s0, s1, s2: st(), ok: [...dos, ...tarde].filter(x => x.status === 'fulfilled').length, movs: (await DB.todos('movimientos')).filter(m => m.ref === 'vd' && m.tipo === 'cancelacion').length };
+            }"""); print('  ', r)
+            assert r['s1']==r['s0']-1 and r['s2']==r['s0'] and r['ok']==1 and r['movs']==1, r
+        await T.step('Cancelar la misma venta dos veces no cambia el stock', cancel_doble())
+        async def abono_doble():
+            r = await ev("""async () => {
+              const espera = () => new Promise(r => setTimeout(r, 200)), st = () => stockDe(S.productos.get('i1')), s0 = st(), ve = () => S.apartados.find(x => x.id === 'ad');
+              await Ops.apartar({ id:'ad', fecha:Date.now(), cliente:'Sol', items:[{ pid:'i1', nombre:'Peluche', tipo:'individual', cant:1, costo:50, precio:200, importe:200 }], subtotal:200, descuento:0, total:200, pagos:[], pagado:0, saldo:200, estado:'activo' }); await espera();
+              const vieja = structuredClone(ve()), abono = monto => Ops.abonar(vieja, { fecha:Date.now(), metodo:'Efectivo', monto }), falla = p => p.then(() => false, () => true);
+              await Promise.all([abono(100), abono(50)]); await espera(); const a = ve();
+              const pasado = await falla(abono(100)), entregaVieja = await falla(Ops.liquidar(vieja, { id:'vx', fecha:Date.now(), items:vieja.items, total:200, pagos:[], estado:'ok' })), cancelaVieja = await falla(Ops.cancelarApartado(vieja, null)); await espera();
+              const igual = JSON.stringify(ve()) === JSON.stringify(a), buena = structuredClone(ve());
+              await Ops.cancelarApartado(buena, null); const otra = await falla(Ops.cancelarApartado(buena, null)), tarde = await falla(abono(10)); await espera();
+              return { montos: a.pagos.map(x => x.monto).sort(), pagado: a.pagado, saldo: a.saldo, pasado, entregaVieja, cancelaVieja, igual, otra, tarde, s0, s1: st() };
+            }"""); print('  ', r)
+            assert sorted(r['montos'])==[50,100] and r['pagado']==150 and r['saldo']==50, r
+            assert all(r[k] for k in ['pasado','entregaVieja','cancelaVieja','igual','otra','tarde']) and r['s1']==r['s0'], r
+        await T.step('Dos abonos simultáneos se conservan', abono_doble())
         async def restore():
             async with page.expect_download() as d: await ev("ACT.backup()")
             f = await d.value; await f.save_as('bk2.json')

@@ -57,4 +57,13 @@ function apply(ops) {
   B.writes += ops.length; save(); notify();
 }
 export function writeBatch() { const ops = []; return { set(ref, data) { ops.push({ op: 'set', ref, data }); }, delete(ref) { ops.push({ op: 'del', ref }); }, async commit() { if (B.fail) throw err(B.fail, 'mock failure'); apply(ops); } }; }
-export async function runTransaction(db, fn) { const ops = []; const tx = { get: async r => docSnap(r), set(r, d) { ops.push({ op: 'set', ref: r, data: d }); return tx; }, delete(r) { ops.push({ op: 'del', ref: r }); return tx; } }; const r = await fn(tx); apply(ops); return r; }
+// Como el Firestore real: si un documento leído cambió antes de guardar, repite la transacción (hasta 5 veces).
+export async function runTransaction(db, fn) {
+  for (let i = 0; i < 5; i++) {
+    const ops = [], vistos = [], foto = r => JSON.stringify(B.store[r.col]?.[r.id]);
+    const tx = { get: async r => { vistos.push([r, foto(r)]); return docSnap(r); }, set(r, d) { ops.push({ op: 'set', ref: r, data: d }); return tx; }, delete(r) { ops.push({ op: 'del', ref: r }); return tx; } };
+    const r = await fn(tx); if (vistos.some(([r, f]) => foto(r) !== f)) continue;
+    apply(ops); return r;
+  }
+  throw err('aborted', 'mock: demasiados conflictos');
+}
